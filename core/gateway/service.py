@@ -73,6 +73,7 @@ class ExchangeService:
             self._rest_finals = {}
             self._rest_lock = threading.Lock()
             self._prev_rest_vol = None
+            self._rest_stop = threading.Event()
             # 开启后台轮询线程
             self.polling_thread = threading.Thread(target=self._poll_rest_data, daemon=True)
         else:
@@ -324,18 +325,19 @@ class ExchangeService:
 
     def _poll_rest_data(self):
         logger.info("Starting REST-only polling loop...")
-        while True:
+        while not self._rest_stop.is_set():
             try:
                 self._update_rest_data()
             except Exception as e:
                 logger.error(f"REST Polling error: {e}")
-            time.sleep(5.0)
+            self._rest_stop.wait(5.0)
 
     def _update_rest_data(self):
         if self.client is None:
             return
 
         # 1. 获取最新价格与盘口
+        ticker = None
         try:
             with self.api_lock:
                 ticker = self.client.fetch_ticker(self.symbol)
@@ -354,6 +356,10 @@ class ExchangeService:
             except Exception:
                 curr_price = 0.0
             orderbook = None
+
+        if ticker is None or curr_price <= 0:
+            logger.warning("REST polling skipped invalid ticker/price for %s", self.symbol)
+            return
 
         funding_rate = 0.0
         if 'info' in ticker and ticker['info']:
@@ -498,6 +504,10 @@ class ExchangeService:
             return None
 
     def close(self):
+        if self.is_rest_only and hasattr(self, '_rest_stop'):
+            self._rest_stop.set()
+            if hasattr(self, 'polling_thread') and self.polling_thread.is_alive():
+                self.polling_thread.join(timeout=2)
         if self.ws_streamer:
             self.ws_streamer.stop()
         try:
