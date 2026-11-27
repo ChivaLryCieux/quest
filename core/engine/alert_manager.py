@@ -90,7 +90,7 @@ class AlertManager:
             f"<p><b>时间:</b> {ts}</p>"
             f"<p><b>价格:</b> {price:.4f}</p>"
         )
-        self.mail_service.send_alert(subject, html)
+        self.mail_service.send_alert_async(subject, html)
 
         # 更新 Web 状态
         if self.web_state:
@@ -131,7 +131,7 @@ class AlertManager:
             f"<p><b>价格:</b> {price:.4f}</p>"
             f"<p><b>变点索引:</b> {cp_index}</p>"
         )
-        self.mail_service.send_alert(subject, html)
+        self.mail_service.send_alert_async(subject, html)
 
         # 更新 Web 状态
         if self.web_state:
@@ -180,7 +180,7 @@ class AlertManager:
             f"<p><b>时间:</b> {ts}</p>"
             f"<p><b>价格:</b> {price:.4f}</p>"
         )
-        self.mail_service.send_alert(subject, html)
+        self.mail_service.send_alert_async(subject, html)
 
         # 更新 Web 状态
         if self.web_state:
@@ -214,7 +214,7 @@ class AlertManager:
             f"<p><b>时间:</b> {ts}</p>"
             f"<p><b>价格:</b> {price:.4f}</p>"
         )
-        self.mail_service.send_alert(subject, html)
+        self.mail_service.send_alert_async(subject, html)
 
         # 更新 Web 状态
         if self.web_state:

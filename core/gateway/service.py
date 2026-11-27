@@ -18,10 +18,10 @@ logger = logging.getLogger(__name__)
 
 
 class ExchangeService:
-    def __init__(self, is_live=False):
+    def __init__(self, is_live=False, symbol=None):
         self.is_live = is_live
         self.paper_orders = []
-        self.symbol = Config.SYMBOL
+        self.symbol = symbol or Config.SYMBOL
         self.is_domestic = self.symbol.lower().startswith(('sh', 'sz'))
         self.is_rest_only = Config.BINANCE_REST_ONLY
         self.api_lock = threading.Lock()

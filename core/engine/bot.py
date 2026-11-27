@@ -67,6 +67,7 @@ class QuantBot:
         self.state_store = StateStore(Config.STATE_DIR, Config.STATE_FILE)
         self._last_state_save = 0.0
         self._last_saved_balance = None
+        self._restored_paper_balance = False
         self._restore_runtime_state()
 
         self.redis_client = self._init_redis()
@@ -82,6 +83,8 @@ class QuantBot:
         self.current_candle_timestamp = 0
         self.last_tick_analysis = None
         self.last_tick_price = 0.0
+        self._latest_funding_rate = 0.0
+        self._latest_btc_price = 0.0
         self.exchange_connected = False
         self.bot_lock = threading.Lock()
         # 防止 WebUI 连点导致并发切换
@@ -100,26 +103,52 @@ class QuantBot:
         raise SystemExit("配置校验失败，请修正 .env 或 core/config/settings.py 后重试")
 
     def _restore_runtime_state(self):
-        """启动时恢复余额 / 持仓 / Kelly 交易历史。"""
+        """启动时恢复余额 / 持仓 / Kelly 交易历史。
+
+        恢复数据必须和当前 symbol 匹配；live 持仓不在 dashboard 启动路径中
+        盲目恢复，避免把实盘仓位当成本地模拟仓位继续管理。
+        """
         data = self.state_store.load()
         if not data:
             return
 
         try:
+            saved_symbol = str(data.get("symbol") or "")
+            saved_mode = str(data.get("mode") or "")
+            current_symbol = Config.normalize_symbol(Config.SYMBOL)
+
+            if saved_symbol and Config.normalize_symbol(saved_symbol) != current_symbol:
+                logger.warning(
+                    "Ignoring runtime state for %s while current symbol is %s",
+                    saved_symbol, current_symbol,
+                )
+                return
+
+            can_restore_account_state = saved_mode in ("", "paper", "dashboard")
             balance = float(data.get("balance", 0.0) or 0.0)
-            if balance > 0:
+            if can_restore_account_state and balance > 0:
                 self.trader.update_balance(balance)
+                self._restored_paper_balance = True
 
             pos_data = data.get("position") or {}
-            if not Position.from_dict(pos_data).is_flat:
-                self.trader.position = Position.from_dict(pos_data)
+            position = Position.from_dict(pos_data)
+            position_symbol = Config.normalize_symbol(position.symbol) if position.symbol else current_symbol
+            if (
+                can_restore_account_state
+                and not position.is_flat
+                and position_symbol == current_symbol
+            ):
+                self.trader.position = position
                 logger.info(
-                    "Restored open position: size=%s entry=%s",
-                    self.trader.position.size,
-                    self.trader.position.entry_price,
+                    "Restored open position: size=%s entry=%s symbol=%s",
+                    position.size,
+                    position.entry_price,
+                    position_symbol,
                 )
+            elif not position.is_flat:
+                logger.warning("Skipped incompatible open position in state file")
 
-            # 恢复 Kelly / 回撤状态
+            # 恢复 Kelly / 回撤状态（交易历史可跨 paper/dashboard 会话延续）
             sizer = self.trader.position_sizer
             for rec in data.get("trade_history", []):
                 sizer.record_trade(float(rec.get("pnl", 0.0)), float(rec.get("duration_min", 0.0)))
@@ -166,7 +195,7 @@ class QuantBot:
             self._last_saved_balance = balance
         return ok
 
-    async def handle_control(self, request):
+    def handle_control(self, request):
         """WebUI 控制命令路由（由 /api/control 调用）。
 
         锁策略：
@@ -309,6 +338,15 @@ class QuantBot:
             self.ui.log_msg(f"Web GUI failed: {exc}", "error")
 
     def _fetch_balance(self):
+        # paper/dashboard 的余额是本地账本；若已从状态文件恢复，不能用默认
+        # PAPER_BALANCE 覆盖，否则重启后 Paper 资金曲线会被重置。
+        if not self.is_live and self._restored_paper_balance:
+            self.ui.log_msg(
+                f"Restored Paper Balance: Total ${self.trader.balance:.2f}",
+                "success",
+            )
+            return
+
         try:
             info = self.exchange.fetch_balance()
             if not info:
@@ -346,6 +384,8 @@ class QuantBot:
             c_5m, c_15m, c_1h, book, fr, btc_price, finals = self.exchange.get_latest_data()
             if not c_5m:
                 return
+            self._latest_funding_rate = fr
+            self._latest_btc_price = btc_price
 
             # 更新 Web 盘口五档挂单数据
             if book and Config.WEB_ENABLED:
@@ -435,8 +475,13 @@ class QuantBot:
         if not Config.WEB_ENABLED:
             return
 
-        # 更新价格
+        # 更新价格与辅助行情字段
         self.web_state.update_price(price)
+        self.web_state.update_market(
+            funding_rate=float(getattr(self, '_latest_funding_rate', 0.0) or 0.0),
+            btc_price=float(getattr(self, '_latest_btc_price', 0.0) or 0.0),
+            change_24h=float(self._calculate_change_24h(price) or 0.0),
+        )
 
         # 确保 analysis 至少是个字典，防止 None.get() 报错
         analysis_data = analysis or {}

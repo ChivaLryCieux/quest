@@ -46,9 +46,16 @@ class TradeExecutor:
     def update_balance(self, new_balance):
         self.balance = new_balance
 
-    @staticmethod
-    def _empty_position():
-        return Position(leverage=Config.DEFAULT_LEVERAGE)
+    def _empty_position(self):
+        mode = "live" if getattr(self.exchange, "is_live", False) else "paper"
+        venue = "sina" if getattr(self.exchange, "is_domestic", False) else "binance"
+        return Position(
+            leverage=Config.DEFAULT_LEVERAGE,
+            symbol=Config.SYMBOL,
+            venue=venue,
+            mode=mode,
+            strategy_id=getattr(self.brain, "name", "strategy"),
+        )
 
     @property
     def position_dict(self):
@@ -174,10 +181,13 @@ class TradeExecutor:
             self.ui.log_msg(f"跳过交易: {fr_msg}", "warning")
             return
 
-        amount = self._calculate_order_amount(price, lev, analysis_data=data, signal_strength=1.0)
+        amount, sizing_leverage, _sizing_info = self._calculate_order_amount(
+            price, lev, analysis_data=data, signal_strength=1.0
+        )
         if amount <= 0:
             return
 
+        lev = sizing_leverage
         side = 'buy' if sig == 1 else 'sell'
         try:
             self.exchange.execute_order(side, amount)
@@ -233,6 +243,7 @@ class TradeExecutor:
             signal_strength=signal_strength,
             balance=self.balance,
             fee_rate=Config.TAKER_FEE_RATE,
+            base_leverage=leverage,
         )
 
         if info.get('trade_count', 0) >= 20:
@@ -243,7 +254,8 @@ class TradeExecutor:
                 f"胜率={info['win_rate']:.1%} 盈亏比={info['avg_rr_ratio']:.2f}"
             )
 
-        return self.exchange.get_precision_amount(amount, price)
+        precise_amount = self.exchange.get_precision_amount(amount, price)
+        return precise_amount, lev, info
 
     def _build_position(self, signal, amount, price, analysis_data, leverage):
         atr = float(analysis_data.get('atr', 0.0)) if analysis_data else 0.0
@@ -262,6 +274,10 @@ class TradeExecutor:
             sl=price - sl_dist if is_long else price + sl_dist,
             tp=price + tp_dist if is_long else price - tp_dist,
             leverage=leverage,
+            symbol=Config.SYMBOL,
+            venue="sina" if getattr(self.exchange, "is_domestic", False) else "binance",
+            mode="live" if getattr(self.exchange, "is_live", False) else "paper",
+            strategy_id=getattr(self.brain, "name", "strategy"),
         )
 
     def _calculate_raw_pnl_pct(self, curr_price):

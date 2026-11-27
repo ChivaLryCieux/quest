@@ -46,6 +46,9 @@ class DomesticDataStreamer(threading.Thread):
                 'kline_1h': TickAggregator(3600),
             }
             self._prev_day_vol = None
+            for key in self.data:
+                self.data[key] = 0.0 if key in ('funding_rate', 'btc_price') else None
+            self.data['is_ready'] = False
         logger.info(f"[Domestic] Switching feed to {self.symbol}")
 
     def run(self):

@@ -98,7 +98,7 @@ class PositionSizer:
 
         return kelly
 
-    def calculate_vol_adjusted_leverage(self, atr: float, price: float) -> float:
+    def calculate_vol_adjusted_leverage(self, atr: float, price: float, base_leverage: float | None = None) -> float:
         """根据波动率调整杠杆
 
         ATR高 → 降低杠杆 (风险大)
@@ -111,8 +111,9 @@ class PositionSizer:
         Returns:
             leverage: 调整后的杠杆倍数
         """
+        base_leverage = float(base_leverage or self.BASE_LEVERAGE)
         if price <= 0 or atr <= 0:
-            return self.BASE_LEVERAGE
+            return float(np.clip(base_leverage, self.MIN_LEVERAGE, self.MAX_LEVERAGE))
 
         # 当前波动率 = ATR / Price
         current_vol = atr / price
@@ -121,7 +122,7 @@ class PositionSizer:
         vol_factor = self.TARGET_DAILY_VOL / (current_vol + 1e-9)
         vol_factor = np.clip(vol_factor, 0.5, 2.0)  # 限制在0.5x~2x
 
-        leverage = self.BASE_LEVERAGE * vol_factor
+        leverage = base_leverage * vol_factor
         return float(np.clip(leverage, self.MIN_LEVERAGE, self.MAX_LEVERAGE))
 
     def calculate_drawdown_adjustment(self) -> float:
@@ -153,6 +154,7 @@ class PositionSizer:
         signal_strength: float = 1.0,
         balance: float = 100.0,
         fee_rate: float = 0.0005,
+        base_leverage: float | None = None,
     ) -> tuple[float, float, dict]:
         """计算最优仓位大小和杠杆
 
@@ -180,7 +182,7 @@ class PositionSizer:
         alloc = float(np.clip(alloc, self.MIN_ALLOC, self.MAX_ALLOC))
 
         # 5. 波动率自适应杠杆
-        leverage = self.calculate_vol_adjusted_leverage(atr, price)
+        leverage = self.calculate_vol_adjusted_leverage(atr, price, base_leverage=base_leverage)
 
         # 6. 计算下单数量
         margin = balance * alloc

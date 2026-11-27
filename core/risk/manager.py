@@ -36,13 +36,17 @@ class RiskManager:
 
     def check_exit_conditions(self, position_data, current_price, current_time_ms, flips_count, atr=0.0, entry_balance=100.0, reversal_factor=0.0):
         """检查平仓条件。position_data 支持 Position 对象或旧 dict。"""
-        pos_size, entry_price, entry_time, tp = self._coerce_position(position_data)
+        pos_size, entry_price, entry_time, tp, sl = self._coerce_position(position_data)
 
         raw_pnl_pct = self._calculate_raw_pnl_pct(pos_size, entry_price, current_price)
         duration_min = (current_time_ms - entry_time) / 60000.0
         current_equity_pnl = raw_pnl_pct * Config.MAX_LEVERAGE
 
         should_exit, reason = self._check_take_profit(pos_size, tp, current_price, raw_pnl_pct, atr, reversal_factor)
+        if should_exit:
+            return True, reason
+
+        should_exit, reason = self._check_position_stop_loss(pos_size, sl, current_price)
         if should_exit:
             return True, reason
 
@@ -68,12 +72,14 @@ class RiskManager:
                 position_data.entry_price,
                 position_data.entry_time,
                 position_data.tp,
+                position_data.sl,
             )
         return (
             position_data['size'],
             position_data['entry_price'],
             position_data['entry_time'],
             position_data['tp'],
+            position_data.get('sl', 0.0),
         )
 
     @staticmethod
@@ -92,6 +98,17 @@ class RiskManager:
         tp_distance = Config.MIN_TP_DISTANCE * atr_scale * reversal_boost
         if raw_pnl_pct >= tp_distance:
             return True, f"💰 TP({tp_distance*100:.2f}%)"
+        return False, ""
+
+    @staticmethod
+    def _check_position_stop_loss(pos_size, sl, current_price):
+        """检查持仓对象上的显式止损价（保本/追踪止损依赖此路径）。"""
+        if not sl or sl <= 0:
+            return False, ""
+        if pos_size > 0 and current_price <= sl:
+            return True, "🛑 SL(Price)"
+        if pos_size < 0 and current_price >= sl:
+            return True, "🛑 SL(Price)"
         return False, ""
 
     @staticmethod

@@ -19,6 +19,10 @@ class Position:
     entry_time: int = 0
     leverage: float = 10.0
     cluster: int = 99
+    symbol: str = ""
+    venue: str = ""
+    mode: str = ""
+    strategy_id: str = ""
     extra: dict[str, Any] = field(default_factory=dict)
 
     @property
@@ -55,8 +59,14 @@ class Position:
         return abs(self.size) * self.entry_price / leverage
 
     def flatten(self) -> "Position":
-        """返回空仓，保留杠杆档位。"""
-        return Position(leverage=self.leverage or 10.0)
+        """返回空仓，保留杠杆档位与仓位作用域元数据。"""
+        return Position(
+            leverage=self.leverage or 10.0,
+            symbol=self.symbol,
+            venue=self.venue,
+            mode=self.mode,
+            strategy_id=self.strategy_id,
+        )
 
     def to_dict(self) -> dict[str, Any]:
         data: dict[str, Any] = {
@@ -67,6 +77,10 @@ class Position:
             "entry_time": self.entry_time,
             "leverage": self.leverage,
             "cluster": self.cluster,
+            "symbol": self.symbol,
+            "venue": self.venue,
+            "mode": self.mode,
+            "strategy_id": self.strategy_id,
         }
         data.update(self.extra)
         return data
@@ -74,7 +88,10 @@ class Position:
     @classmethod
     def from_dict(cls, data: dict[str, Any] | None) -> "Position":
         data = data or {}
-        known = {"size", "entry_price", "sl", "tp", "entry_time", "leverage", "cluster"}
+        known = {
+            "size", "entry_price", "sl", "tp", "entry_time", "leverage", "cluster",
+            "symbol", "venue", "mode", "strategy_id",
+        }
         extra = {k: v for k, v in data.items() if k not in known}
         return cls(
             size=float(data.get("size", 0.0)),
@@ -84,6 +101,10 @@ class Position:
             entry_time=int(data.get("entry_time", 0) or 0),
             leverage=float(data.get("leverage", 10.0) or 10.0),
             cluster=int(data.get("cluster", 99)),
+            symbol=str(data.get("symbol", "")),
+            venue=str(data.get("venue", "")),
+            mode=str(data.get("mode", "")),
+            strategy_id=str(data.get("strategy_id", "")),
             extra=extra,
         )
 

@@ -38,3 +38,14 @@ class MailService:
         except Exception as exc:
             logger.error("Failed to send alert email: %s", exc)
             return False
+    def send_alert_async(self, subject, html):
+        """在后台线程发送告警，避免同步邮件 IO 阻塞交易主循环。"""
+        if not self.enabled:
+            return False
+
+        def _send():
+            self.send_alert(subject, html)
+
+        threading.Thread(target=_send, daemon=True, name="mail-alert").start()
+        return True
+

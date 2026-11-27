@@ -65,6 +65,15 @@ class RiskManagerTest(unittest.TestCase):
         self.assertIn("不做空", short_msg)
         self.assertFalse(safe)
 
+    def test_explicit_position_stop_price_triggers_exit(self):
+        risk = RiskManager()
+        position = Position(size=1.0, entry_price=100.0, sl=101.0, tp=110.0)
+
+        should_exit, reason = risk.check_exit_conditions(position, current_price=100.5, atr=0.0, reversal_factor=0.0, current_time_ms=1_000, flips_count=0)
+
+        self.assertTrue(should_exit)
+        self.assertIn("SL", reason)
+
     def test_circuit_breaker_uses_margin_roi(self):
         risk = RiskManager()
         hours, message = risk.activate_circuit_breaker(net_pnl=-11, margin_used=100, now_ms=1_000)

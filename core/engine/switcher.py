@@ -9,6 +9,7 @@
 import concurrent.futures
 import logging
 import threading
+import time
 
 from core.config.mode import TradingMode, can_switch, parse_mode
 from core.config.settings import Config
@@ -69,6 +70,22 @@ class WarmupCoordinator:
 
     @staticmethod
     def ingest_warmup_candles(candles, timeframe, step, brain, ui_manager):
+        # 交易所返回的最后一根通常是 forming candle；预热只允许 closed candle
+        # 进入增量指标，否则正式收盘 final 会因 timestamp 去重而被丢弃。
+        timeframe_ms = {
+            '5m': 5 * 60_000,
+            '15m': 15 * 60_000,
+            '1h': 60 * 60_000,
+            '1d': 24 * 60 * 60_000,
+        }.get(timeframe)
+        if timeframe_ms and candles:
+            now_ms = int(time.time() * 1000)
+            closed = [c for c in candles if int(c[0]) + timeframe_ms <= now_ms]
+            dropped = len(candles) - len(closed)
+            candles = closed
+            if dropped:
+                ui_manager.log_msg(f"  Skipped {dropped} forming {timeframe} candle(s)", "info")
+
         ui_manager.log_msg(f"Processing {len(candles)} {timeframe} candles...", "info")
         for index, candle in enumerate(candles, start=1):
             brain.ingest_candle(candle, timeframe)
@@ -98,83 +115,90 @@ class ModeSwitcher:
         target = parse_mode(target_mode_str)
         bot = self.bot
 
-        with bot._mode_lock:
-            current = bot.trading_mode
+        # 所有控制面操作共享同一把锁，避免 mode/symbol 并发切换造成半替换状态。
+        if not bot._switch_lock.acquire(blocking=False):
+            raise ValueError("已有控制操作进行中，请稍候")
 
-            # 1. 单向升级校验
-            if not can_switch(current, target):
-                msg = f"不允许降级或同级切换: {current.value} -> {target.value}"
-                logger.warning(msg)
-                raise ValueError(msg)
+        try:
+            with bot._mode_lock:
+                current = bot.trading_mode
 
-            # 2. 无持仓校验
-            if not bot.trader.position.is_flat:
-                msg = f"当前有持仓，禁止切换模式 (size={bot.trader.position.size})"
-                logger.warning(msg)
-                raise ValueError(msg)
-
-            # 3. LIVE 模式校验 API Key
-            if target == TradingMode.LIVE:
-                issues = Config.validate_for_mode(is_live=True)
-                if issues:
-                    msg = f"实盘模式校验失败: {'; '.join(issues)}"
-                    logger.error(msg)
+                # 1. 单向升级校验
+                if not can_switch(current, target):
+                    msg = f"不允许降级或同级切换: {current.value} -> {target.value}"
+                    logger.warning(msg)
                     raise ValueError(msg)
 
-            # 4. 锁外：创建并连接新的 ExchangeService（网络 IO）
-            new_is_live = (target == TradingMode.LIVE)
-            new_exchange = ExchangeService(new_is_live)
-            bot.ui.log_msg(f"正在切换到 {target.label} 模式...", "info")
-
-            ok, err_msg = new_exchange.connect()
-            if not ok:
-                new_exchange.close()
-                msg = f"切换失败: 交易所重连失败 ({err_msg})"
-                logger.error(msg)
-                raise ValueError(msg)
-
-            # 锁外取余额
-            balance_info = new_exchange.fetch_balance()
-
-            # 5. 锁内：原子交换共享状态
-            with bot.bot_lock:
+                # 2. 无持仓校验
                 if not bot.trader.position.is_flat:
-                    new_exchange.close()
                     msg = f"当前有持仓，禁止切换模式 (size={bot.trader.position.size})"
                     logger.warning(msg)
                     raise ValueError(msg)
 
-                old_exchange = bot.exchange
-                bot.exchange = new_exchange
-                bot.trader.exchange = new_exchange
-                bot.is_live = new_is_live
-                bot.trading_mode = target
-                bot.mode_name = target.label
+                # 3. LIVE 模式校验 API Key
+                if target == TradingMode.LIVE:
+                    issues = Config.validate_for_mode(is_live=True)
+                    if issues:
+                        msg = f"实盘模式校验失败: {'; '.join(issues)}"
+                        logger.error(msg)
+                        raise ValueError(msg)
 
-                if balance_info:
-                    bot.trader.update_balance(balance_info['total'])
+                # 4. 锁外：创建并连接新的 ExchangeService（网络 IO）
+                new_is_live = (target == TradingMode.LIVE)
+                new_exchange = ExchangeService(new_is_live)
+                bot.ui.log_msg(f"正在切换到 {target.label} 模式...", "info")
 
-            # 锁外关闭旧连接
-            old_exchange.close()
+                ok, err_msg = new_exchange.connect()
+                if not ok:
+                    new_exchange.close()
+                    msg = f"切换失败: 交易所重连失败 ({err_msg})"
+                    logger.error(msg)
+                    raise ValueError(msg)
 
-            # 6. 更新 Web 状态
-            bot.web_state.set_trading_mode(target.value)
-            bot.web_state.update_account(
-                balance=bot.trader.balance,
-                mode=target.value.capitalize(),
-                symbol=Config.SYMBOL,
-            )
+                # 锁外取余额；paper/dashboard 的本地余额不能被默认 PAPER_BALANCE 覆盖
+                balance_info = new_exchange.fetch_balance() if new_is_live else None
 
-            if balance_info:
-                bot.ui.log_msg(
-                    f"{target.label} Balance: Free ${balance_info['free']:.2f} | "
-                    f"Total ${balance_info['total']:.2f}",
-                    "success",
+                # 5. 锁内：原子交换共享状态
+                with bot.bot_lock:
+                    if not bot.trader.position.is_flat:
+                        new_exchange.close()
+                        msg = f"当前有持仓，禁止切换模式 (size={bot.trader.position.size})"
+                        logger.warning(msg)
+                        raise ValueError(msg)
+
+                    old_exchange = bot.exchange
+                    bot.exchange = new_exchange
+                    bot.trader.exchange = new_exchange
+                    bot.is_live = new_is_live
+                    bot.trading_mode = target
+                    bot.mode_name = target.label
+
+                    if balance_info:
+                        bot.trader.update_balance(balance_info['total'])
+
+                # 锁外关闭旧连接
+                old_exchange.close()
+
+                # 6. 更新 Web 状态
+                bot.web_state.set_trading_mode(target.value)
+                bot.web_state.update_account(
+                    balance=bot.trader.balance,
+                    mode=target.value.capitalize(),
+                    symbol=Config.SYMBOL,
                 )
 
-            bot.ui.log_msg(f"✅ 已切换到 {target.label} 模式", "success")
-            logger.info(f"Trading mode switched: {current.value} -> {target.value}")
-            return f"已切换到 {target.label} 模式"
+                if balance_info:
+                    bot.ui.log_msg(
+                        f"{target.label} Balance: Free ${balance_info['free']:.2f} | "
+                        f"Total ${balance_info['total']:.2f}",
+                        "success",
+                    )
+
+                bot.ui.log_msg(f"✅ 已切换到 {target.label} 模式", "success")
+                logger.info(f"Trading mode switched: {current.value} -> {target.value}")
+                return f"已切换到 {target.label} 模式"
+        finally:
+            bot._switch_lock.release()
 
 
 class SymbolSwitcher:
@@ -194,6 +218,13 @@ class SymbolSwitcher:
             raise ValueError("已有切换任务进行中，请稍候")
 
         try:
+            if not bot.trader.position.is_flat:
+                raise ValueError(f"当前有持仓，禁止切换标的 (size={bot.trader.position.size})")
+
+            target_is_domestic = new_symbol.lower().startswith(('sh', 'sz'))
+            if target_is_domestic != bot.exchange.is_domestic:
+                raise ValueError("跨市场标的不支持热切换，请以对应市场配置重启")
+
             logger.info(f"Switching trading/watching symbol to {new_symbol}...")
             bot.ui.log_msg(f"Switching symbol to {new_symbol}...", "info")
             bot.web_state.set_status("switching")
@@ -205,10 +236,14 @@ class SymbolSwitcher:
 
             # ---------- 阶段 2：锁内原子交换 ----------
             with bot.bot_lock:
+                if not bot.trader.position.is_flat:
+                    raise ValueError(f"当前有持仓，禁止切换标的 (size={bot.trader.position.size})")
+
                 Config.set_symbol(new_symbol)
                 bot.exchange.apply_symbol(new_symbol)
                 bot.brain = new_brain
                 bot.trader.brain = new_brain
+                bot.trader.position = bot.trader._empty_position()
                 bot.last_tick_analysis = analysis
                 bot.last_tick_price = 0.0
                 if last_ts:

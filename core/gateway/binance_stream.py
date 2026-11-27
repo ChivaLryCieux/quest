@@ -58,11 +58,12 @@ class MarketDataStreamer(threading.Thread):
         )
 
     def set_symbol(self):
-        """标的切换：重建订阅地址并触发重连，保留已缓存的数据。
-
-        run() 每轮循环都会读取 self.url，所以这里只要关闭当前
-        连接，线程就会用新地址自动重连，无需销毁重建线程。
-        """
+        """标的切换：重建订阅地址并触发重连，同时清空旧标的缓存。"""
+        with self.lock:
+            for key in self.data:
+                self.data[key] = 0.0 if key in ('funding_rate', 'btc_price') else None
+            self._finals = {}
+            self.data['is_ready'] = False
         self.url = self._build_url()
         ws = self.ws
         if ws is not None:
