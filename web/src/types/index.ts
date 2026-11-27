@@ -68,7 +68,7 @@ export interface TradeRecord {
 export interface AlertRecord {
   type: string;
   message: string;
-  details: Record<string, any>;
+  details: Record<string, unknown>;
   time: number;
 }
 
@@ -97,9 +97,16 @@ export interface Snapshot {
   system: SystemStatus;
 }
 
-// WebSocket 消息
-export interface WSMessage {
-  type: 'snapshot' | 'market' | 'orderbook' | 'price' | 'strategy' | 'position' | 'account' | 'trade' | 'alert' | 'system' | 'heartbeat';
-  data: any;
-  timestamp: number;
-}
+// WebSocket 消息（按 type 收窄 data，避免在 store 中散落类型断言）
+export type WSMessage =
+  | { type: 'snapshot'; data: Snapshot; timestamp: number }
+  | { type: 'market'; data: Partial<MarketData>; timestamp: number }
+  | { type: 'orderbook'; data: OrderBook; timestamp: number }
+  | { type: 'price'; data: { price: number }; timestamp: number }
+  | { type: 'strategy'; data: Partial<StrategyState>; timestamp: number }
+  | { type: 'position'; data: Partial<PositionInfo>; timestamp: number }
+  | { type: 'account'; data: Partial<AccountInfo>; timestamp: number }
+  | { type: 'trade'; data: TradeRecord; timestamp: number }
+  | { type: 'alert'; data: AlertRecord; timestamp: number }
+  | { type: 'system'; data: Partial<SystemStatus>; timestamp: number }
+  | { type: 'heartbeat'; data?: never; timestamp: number };

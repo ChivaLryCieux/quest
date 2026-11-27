@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { createChart, CandlestickSeries, HistogramSeries } from 'lightweight-charts';
-import type { IChartApi, ISeriesApi, CandlestickData, HistogramData } from 'lightweight-charts';
+import type { IChartApi, ISeriesApi, CandlestickData, HistogramData, Time } from 'lightweight-charts';
 import { useMarketStore } from '../../stores/marketStore';
 
 export function KLineChart() {
@@ -8,9 +8,6 @@ export function KLineChart() {
   const chartRef = useRef<IChartApi | null>(null);
   const candleSeriesRef = useRef<ISeriesApi<'Candlestick'> | null>(null);
   const volumeSeriesRef = useRef<ISeriesApi<'Histogram'> | null>(null);
-   const lastCandleRef = useRef<any>(null);
-   const [overlayCandle, setOverlayCandle] = useState<any>(null);
-
   const [timeframe, setTimeframe] = useState<'5m' | '15m' | '1h' | '1d'>('5m');
   const [switchingSymbol, setSwitchingSymbol] = useState<string | null>(null);
 
@@ -25,17 +22,67 @@ export function KLineChart() {
   });
   const price = useMarketStore((s) => s.market.price);
   const symbol = useMarketStore((s) => s.account.symbol);
+  const lastUpdate = useMarketStore((s) => s.lastUpdate);
+  const hasPosition = useMarketStore((s) => Math.abs(s.position.size) > 1e-12);
 
   const currentBaseSymbol = symbol.split('/')[0].split('-')[0].toUpperCase();
+
+  type ChartCandle = CandlestickData & { volume?: number };
+
+  const lastHistoricalCandle = useMemo<ChartCandle | null>(() => {
+    if (!klineData || klineData.length === 0) return null;
+    const item = [...klineData].sort((a, b) => a[0] - b[0]).at(-1);
+    if (!item) return null;
+    return {
+      time: Math.floor(item[0] / 1000) as Time,
+      open: item[1],
+      high: item[2],
+      low: item[3],
+      close: item[4],
+      volume: item[5],
+    };
+  }, [klineData]);
+
+  const overlayCandle = useMemo<ChartCandle | null>(() => {
+    if (!lastHistoricalCandle) return null;
+    if (!price) return lastHistoricalCandle;
+
+    const tfSec = timeframe === '15m' ? 900 : timeframe === '1h' ? 3600 : timeframe === '1d' ? 86400 : 300;
+    const nowSec = Math.floor((lastUpdate || Number(lastHistoricalCandle.time) * 1000) / 1000);
+    const currentCandleTime = Math.floor(nowSec / tfSec) * tfSec;
+    const lastTime = Number(lastHistoricalCandle.time);
+
+    if (currentCandleTime > lastTime) {
+      return {
+        time: currentCandleTime as Time,
+        open: price,
+        high: price,
+        low: price,
+        close: price,
+        volume: 0.1,
+      };
+    }
+
+    return {
+      ...lastHistoricalCandle,
+      high: Math.max(lastHistoricalCandle.high, price),
+      low: Math.min(lastHistoricalCandle.low, price),
+      close: price,
+    };
+  }, [lastHistoricalCandle, price, timeframe, lastUpdate]);
 
   const handleSymbolSwitch = async (sym: string) => {
     setSwitchingSymbol(sym);
     try {
-      await fetch('/api/control', {
+      const resp = await fetch('/api/control', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action: 'switch_symbol', symbol: sym }),
       });
+      const result = await resp.json();
+      if (!resp.ok || !result.success) {
+        console.error('Symbol switch rejected:', result.message || resp.statusText);
+      }
     } catch (e) {
       console.error('Failed to switch symbol:', e);
     } finally {
@@ -132,12 +179,6 @@ export function KLineChart() {
     };
   }, []);
 
-  // 周期切换时立即清空历史最后一根蜡烛缓存，防止 Tick 实时更新与历史载入产生时间戳冲突（避免图表崩溃）
-  useEffect(() => {
-    lastCandleRef.current = null;
-    setOverlayCandle(null);
-  }, [timeframe]);
-
   // 2. 载入历史 K 线数据
   useEffect(() => {
     if (!candleSeriesRef.current || !volumeSeriesRef.current || !klineData || klineData.length === 0) return;
@@ -161,7 +202,7 @@ export function KLineChart() {
         const vol = item[5];
 
         formattedCandles.push({
-          time: timeSec as any,
+          time: timeSec as Time,
           open: openPrice,
           high: highPrice,
           low: lowPrice,
@@ -169,7 +210,7 @@ export function KLineChart() {
         });
 
         formattedVolume.push({
-          time: timeSec as any,
+          time: timeSec as Time,
           value: vol,
           color: closePrice >= openPrice ? 'rgba(16, 185, 129, 0.12)' : 'rgba(244, 63, 94, 0.12)',
         });
@@ -182,89 +223,28 @@ export function KLineChart() {
       if (chartRef.current) {
         chartRef.current.timeScale().fitContent();
       }
-
-      // 保存最后一根蜡烛作为实时更新的基底并推入状态
-      if (formattedCandles.length > 0) {
-        const lastIndex = formattedCandles.length - 1;
-        const last = {
-          ...formattedCandles[lastIndex],
-          volume: formattedVolume[lastIndex].value,
-        };
-        lastCandleRef.current = last;
-        setOverlayCandle(last);
-      }
     } catch (e) {
       console.error('Failed to parse kline history:', e);
     }
   }, [klineData]);
 
-  // 3. 实时价格 Tick 更新最后一根 K 线
+  // 3. 实时价格 Tick 更新最后一根 K 线（蜡烛状态由 useMemo 派生，effect 只同步图表外部系统）
   useEffect(() => {
-    if (!candleSeriesRef.current || !volumeSeriesRef.current || !price || !lastCandleRef.current) return;
+    if (!candleSeriesRef.current || !volumeSeriesRef.current || !overlayCandle) return;
 
-    const last = lastCandleRef.current;
-    
-    // 根据当前选中的 timeframe 计算时间间隔（秒）
-    let tf_sec = 300;
-    if (timeframe === '15m') tf_sec = 900;
-    else if (timeframe === '1h') tf_sec = 3600;
-    else if (timeframe === '1d') tf_sec = 86400;
-
-    const nowSec = Math.floor(Date.now() / 1000);
-    const currentCandleTime = Math.floor(nowSec / tf_sec) * tf_sec;
-
-    let updatedCandle: CandlestickData;
-
-    if (currentCandleTime > last.time) {
-      // 如果本地时间已经跨越到新的一根蜡烛
-      updatedCandle = {
-        time: currentCandleTime as any,
-        open: price,
-        high: price,
-        low: price,
-        close: price,
-      };
-
-      // 在成交量图系列里插入占位小柱子
-      volumeSeriesRef.current.update({
-        time: currentCandleTime as any,
-        value: 0.1,
-        color: 'rgba(16, 185, 129, 0.12)',
-      });
-
-      lastCandleRef.current = {
-        ...updatedCandle,
-        volume: 0.1,
-      };
-    } else {
-      // 仍在当前蜡烛内，更新 High/Low/Close
-      updatedCandle = {
-        time: last.time,
-        open: last.open,
-        high: Math.max(last.high, price),
-        low: Math.min(last.low, price),
-        close: price,
-      };
-
-      // 更新最后一根成交量柱子的颜色与状态
-      volumeSeriesRef.current.update({
-        time: last.time,
-        value: last.volume || 10,
-        color: price >= last.open ? 'rgba(16, 185, 129, 0.12)' : 'rgba(244, 63, 94, 0.12)',
-      });
-
-      const updated = {
-        ...lastCandleRef.current,
-        high: updatedCandle.high,
-        low: updatedCandle.low,
-        close: price,
-      };
-      lastCandleRef.current = updated;
-      setOverlayCandle(updated);
-    }
-
-    candleSeriesRef.current.update(updatedCandle);
-  }, [price, timeframe]);
+    candleSeriesRef.current.update({
+      time: overlayCandle.time,
+      open: overlayCandle.open,
+      high: overlayCandle.high,
+      low: overlayCandle.low,
+      close: overlayCandle.close,
+    });
+    volumeSeriesRef.current.update({
+      time: overlayCandle.time,
+      value: overlayCandle.volume || 0.1,
+      color: overlayCandle.close >= overlayCandle.open ? 'rgba(16, 185, 129, 0.12)' : 'rgba(244, 63, 94, 0.12)',
+    });
+  }, [overlayCandle]);
 
   return (
     <div className="island flex h-full w-full flex-col overflow-hidden p-4">
@@ -297,7 +277,8 @@ export function KLineChart() {
                 <button
                   key={sym}
                   onClick={() => !isActive && !switchingSymbol && handleSymbolSwitch(sym)}
-                  disabled={!!switchingSymbol}
+                  disabled={!!switchingSymbol || hasPosition}
+                  title={hasPosition ? '持仓中禁止切换标的' : undefined}
                   className={`rounded-full px-3 py-1 text-xs font-medium transition-all cursor-pointer ${
                     isActive
                       ? 'bg-white text-[var(--text-primary)] shadow-sm'
@@ -321,7 +302,7 @@ export function KLineChart() {
               return (
                 <button
                   key={tf.value}
-                  onClick={() => setTimeframe(tf.value as any)}
+                  onClick={() => setTimeframe(tf.value as '5m' | '15m' | '1h' | '1d')}
                   className={`rounded-full px-3 py-1 font-mono text-xs transition-all cursor-pointer ${
                     isActive
                       ? 'bg-white text-[var(--text-primary)] shadow-sm'
