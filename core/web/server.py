@@ -13,6 +13,7 @@ from typing import Optional
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -41,12 +42,18 @@ def create_app(state: WebState, control_callback=None) -> FastAPI:
     )
 
     # CORS 配置
+    allowed_origins = [
+        "http://127.0.0.1:5173",
+        "http://localhost:5173",
+        "http://127.0.0.1:8000",
+        "http://localhost:8000",
+    ]
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=["*"],
-        allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
+        allow_origins=allowed_origins,
+        allow_credentials=False,
+        allow_methods=["GET", "POST"],
+        allow_headers=["Content-Type", "Authorization"],
     )
 
     # 控制回调函数
@@ -104,7 +111,11 @@ def create_app(state: WebState, control_callback=None) -> FastAPI:
             )
 
         try:
-            result = await _control_callback(request)
+            if asyncio.iscoroutinefunction(_control_callback):
+                result = await _control_callback(request)
+            else:
+                # switch/connect/warmup 都是同步网络 IO；必须离开 FastAPI 事件循环执行
+                result = await run_in_threadpool(_control_callback, request)
             return ControlResponse(
                 success=True,
                 message=result or f"Action {request.action} executed"
@@ -121,6 +132,11 @@ def create_app(state: WebState, control_callback=None) -> FastAPI:
     @app.websocket("/ws")
     async def websocket_endpoint(websocket: WebSocket):
         """WebSocket 实时数据推送"""
+        origin = websocket.headers.get("origin")
+        if origin and origin not in allowed_origins:
+            await websocket.close(code=1008)
+            logger.warning("Rejected WebSocket connection from origin: %s", origin)
+            return
         await websocket.accept()
         logger.info("WebSocket client connected")
 

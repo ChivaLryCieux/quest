@@ -205,7 +205,7 @@ class WebState:
         """更新策略状态"""
         with self._lock:
             self._data['strategy'].update(kwargs)
-        self._notify_subscribers('strategy', self._data['strategy'])
+        self._notify_subscribers('strategy', dict(self._data['strategy']))
 
     def update_analysis(self, analysis: Dict) -> None:
         """更新分析数据"""
@@ -241,7 +241,7 @@ class WebState:
             }
         with self._lock:
             self._data['position'].update(snapshot)
-        self._notify_subscribers('position', self._data['position'])
+        self._notify_subscribers('position', dict(self._data['position']))
 
     # ==================== 账户信息更新 ====================
 
@@ -249,12 +249,19 @@ class WebState:
         """更新账户信息"""
         with self._lock:
             self._data['account'].update(kwargs)
-        self._notify_subscribers('account', self._data['account'])
+        self._notify_subscribers('account', dict(self._data['account']))
 
     def update_balance(self, balance: float) -> None:
         """更新余额"""
         with self._lock:
             self._data['account']['balance'] = balance
+            payload = dict(self._data['account'])
+        self._notify_subscribers('account', payload)
+
+    def get_account(self) -> Dict[str, Any]:
+        """获取账户信息快照。"""
+        with self._lock:
+            return dict(self._data['account'])
 
     # ==================== 交易记录 ====================
 

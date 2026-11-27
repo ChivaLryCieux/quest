@@ -412,16 +412,16 @@ BINANCE_SECRET=your_secret_key
 ### 3. 启动交易框架
 
 ```bash
-python run.py      # 交互式选择模式
-python run.py 1    # 模拟盘（Paper）
-python run.py 2    # 实盘（Live）
+python run.py      # 启动 Dashboard / Web GUI
 ```
 
-模式说明：
+当前版本启动后默认处于 Dashboard 看盘模式，不会自动开仓。交易模式在 Web GUI 中单向升级：
 
-- `0`：退出
-- `1`：模拟盘，适合调试执行链路
-- `2`：实盘，会使用 Binance API 下单
+- `Dashboard`：只看盘，不交易
+- `Paper`：本地模拟撮合与记账
+- `Live`：使用 Binance API 真实下单（需配置 API Key/Secret）
+
+为保证持仓安全，有持仓时禁止切换交易模式或交易标的。
 
 启动后会同时运行 TUI 终端界面和 Web GUI（如果已构建前端并启用）。Web GUI 默认地址：`http://127.0.0.1:8000`
 

@@ -27,6 +27,7 @@ dependencies = [
     "rich==13.7.0",
     "schedule==1.2.2",
     "scikit-learn",
+    "scipy",
     "seaborn==0.13.2",
     "statsmodels==0.14.2",
     "uvicorn==0.27.0",
@@ -37,10 +38,10 @@ dependencies = [
 dev = []
 
 [project.scripts]
-quest-bot = "run:main"
+quest-bot = "core.cli:main"
 
-[tool.setuptools]
-packages = ["core", "core.config", "core.gateway", "core.engine", "core.analysis", "core.analysis.indicators", "core.strategy", "core.risk", "core.ui", "core.utils", "core.web"]
+[tool.setuptools.packages.find]
+include = ["core*"]
 
 [tool.setuptools.package-data]
 core = ["*.yaml", "*.yml", "*.json"]
